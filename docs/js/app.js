@@ -3131,7 +3131,7 @@ const App = {
         exportadoEn: new Date().toISOString(),
         totalRegistros,
       };
-      const dataStr = JSON.stringify(backupData, null, 2);
+      const dataStr = await window.Trazabilidad.serializarBackup(backupData);
 
       // 1️⃣ Capacitor Filesystem + Share (Android nativo)
       try {
