@@ -70,6 +70,14 @@
     };
   }
 
+  /** Almacenes con datos que esta versión no conoce: traerlos a medias los perdería. */
+  function incompatibles(datos) {
+    return Object.keys(datos).filter(function (almacen) {
+      return almacen !== '_meta' && Array.isArray(datos[almacen]) && datos[almacen].length &&
+        !window.db.objectStoreNames.contains(almacen);
+    });
+  }
+
   /** Almacenes en los que han quedado menos registros que en la copia. */
   async function faltantes(datos) {
     var faltan = [];
@@ -174,6 +182,11 @@
         if ((await window.db.count('fincas')) > 0) {
           throw new Error('Esta aplicación ya tiene fincas. Para no mezclarlas, usa «Importar Backup» desde el inicio o en Ajustes.');
         }
+        // Antes de escribir nada: una restauración parcial dejaría fincas y
+        // este asistente ya no permitiría repetirla.
+        if (incompatibles(copia.datos).length) {
+          throw new Error('Esta copia se hizo con una versión más reciente. Actualiza la aplicación y vuelve a intentarlo. No se ha cambiado nada.');
+        }
         estado.textContent = 'Trayendo tus datos. No cierres la aplicación…';
         var res = await window.Trazabilidad.importarBackupData(window.db, copia.texto, false);
         var faltan = await faltantes(copia.datos);
@@ -192,7 +205,9 @@
   // --- PWA --------------------------------------------------------------------
 
   async function descargarCopia() {
-    await window.App.exportBackup();
+    // exportBackup avisa de sus errores pero no los lanza: sin comprobar el
+    // resultado se daría por hecha una copia que no existe.
+    if ((await window.App.exportBackup()) !== true) throw new Error('Copia no generada');
     anotar(CLAVE_COPIA);
   }
 
@@ -283,6 +298,8 @@
   window.TrasladoEscritorio = {
     montarOpcion: montarOpcion,
     leerCopia: leerCopia,
+    incompatibles: incompatibles,
+    descargarCopia: descargarCopia,
     faltantes: faltantes,
     mostrarTraslado: mostrarTraslado,
     avisarCopia: avisarCopia,
