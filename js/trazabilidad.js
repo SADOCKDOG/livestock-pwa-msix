@@ -253,17 +253,66 @@ const MotorTrazabilidad = {
   // =========================================================================
   // ONBOARDING: PROCESADOR E IMPORTADOR DE BACKUPS JSON (importarBackupData)
   // =========================================================================
+
+  /**
+   * Copia de seguridad en JSON. Las imágenes (croquis del Catastro) se guardan
+   * como Blob, que JSON convierte en «{}» sin avisar: se codifican en base64.
+   */
+  async serializarBackup(datos) {
+    const codificar = async (valor) => {
+      if (valor instanceof Blob) {
+        const bytes = new Uint8Array(await valor.arrayBuffer());
+        let binario = "";
+        // Por tramos: pasar una imagen entera como argumentos desborda la pila.
+        for (let i = 0; i < bytes.length; i += 0x8000) {
+          binario += String.fromCharCode(...bytes.subarray(i, i + 0x8000));
+        }
+        return { __binario: btoa(binario), tipo: valor.type };
+      }
+      if (Array.isArray(valor)) {
+        const lista = [];
+        for (const v of valor) lista.push(await codificar(v));
+        return lista;
+      }
+      if (valor && typeof valor === "object" && !(valor instanceof Date)) {
+        const copia = {};
+        for (const clave of Object.keys(valor)) copia[clave] = await codificar(valor[clave]);
+        return copia;
+      }
+      return valor;
+    };
+    return JSON.stringify(await codificar(datos), null, 2);
+  },
+
+  /** Deshace serializarBackup. Las copias antiguas no tienen nada que convertir. */
+  _restaurarBinarios(valor) {
+    if (Array.isArray(valor)) return valor.map((v) => this._restaurarBinarios(v));
+    if (!valor || typeof valor !== "object") return valor;
+    if (typeof valor.__binario === "string") {
+      const binario = atob(valor.__binario);
+      return new Blob([Uint8Array.from(binario, (c) => c.charCodeAt(0))], { type: valor.tipo || "" });
+    }
+    const copia = {};
+    for (const clave of Object.keys(valor)) copia[clave] = this._restaurarBinarios(valor[clave]);
+    return copia;
+  },
+
   async importarBackupData(db, jsonString, sobreescribir = false) {
     return new Promise((resolve, reject) => {
       let data;
       try {
-        data = JSON.parse(jsonString);
+        data = this._restaurarBinarios(JSON.parse(jsonString));
       } catch (err) {
         return reject(
           new Error(
             "El archivo seleccionado no posee un formato JSON válido de copia de seguridad."
           )
         );
+      }
+      // Las copias anteriores perdieron la imagen del croquis: sin ella el registro
+      // no sirve y abrirlo fallaría.
+      if (Array.isArray(data.croquis_parcelas)) {
+        data.croquis_parcelas = data.croquis_parcelas.filter((c) => c && c.blob instanceof Blob);
       }
       // El orden importa: «fincas» y los catalogos van primero porque el resto
       // cuelga de sus ids. Lo que no este en esta lista se restaura despues, en
