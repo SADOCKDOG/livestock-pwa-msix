@@ -70,6 +70,14 @@
     };
   }
 
+  /** Almacenes con datos que esta versión no conoce: traerlos a medias los perdería. */
+  function incompatibles(datos) {
+    return Object.keys(datos).filter(function (almacen) {
+      return almacen !== '_meta' && Array.isArray(datos[almacen]) && datos[almacen].length &&
+        !window.db.objectStoreNames.contains(almacen);
+    });
+  }
+
   /** Almacenes en los que han quedado menos registros que en la copia. */
   async function faltantes(datos) {
     var faltan = [];
@@ -123,7 +131,11 @@
     var estado = contenedor.querySelector('#traslado-estado');
     var archivo = contenedor.querySelector('#traslado-archivo');
     var traer = contenedor.querySelector('#btn-traslado-traer');
+    var elegir = contenedor.querySelector('#btn-traslado-elegir');
+    var volver = contenedor.querySelector('#btn-traslado-volver');
     var copia = null;
+    var importando = false;
+    var lectura = 0;
 
     function alternar(mostrar) {
       opciones.classList.toggle('d-none', mostrar);
@@ -133,8 +145,8 @@
     }
 
     contenedor.querySelector('#btn-trasladar').addEventListener('click', function () { alternar(true); });
-    contenedor.querySelector('#btn-traslado-volver').addEventListener('click', function () { alternar(false); });
-    contenedor.querySelector('#btn-traslado-elegir').addEventListener('click', function () { archivo.click(); });
+    volver.addEventListener('click', function () { alternar(false); });
+    elegir.addEventListener('click', function () { archivo.click(); });
     contenedor.querySelector('#btn-traslado-abrir').addEventListener('click', async function () {
       try {
         await window.__TAURI__.core.invoke('abrir_version_anterior');
@@ -145,13 +157,22 @@
       }
     });
 
+    // Mientras se importa no se puede cambiar de copia: se comprobaría una distinta de la traída.
+    function ocupar(si) {
+      importando = si;
+      [traer, elegir, archivo, volver].forEach(function (e) { e.disabled = si; });
+    }
+
     archivo.addEventListener('change', async function () {
+      if (importando) return;
+      var turno = ++lectura;
       var elegido = archivo.files[0];
       copia = null;
       traer.disabled = true;
       if (!elegido) return;
       try {
         var texto = await elegido.text();
+        if (turno !== lectura) return; // Se ha elegido otro archivo mientras se leía este.
         copia = leerCopia(texto);
         copia.texto = texto;
         var fecha = copia.fecha ? ' Es del ' + new Date(copia.fecha).toLocaleString('es-ES', { dateStyle: 'long', timeStyle: 'short' }) + '.' : '';
@@ -160,31 +181,37 @@
           plural(copia.animales, 'animal', 'animales') + '.' + fecha;
         traer.disabled = false;
       } catch (e) {
-        estado.textContent = e.message;
+        if (turno === lectura) estado.textContent = e.message;
       }
       // Permite volver a elegir el mismo archivo si se ha corregido.
       archivo.value = '';
     });
 
     traer.addEventListener('click', async function () {
-      if (!copia || traer.disabled) return;
-      traer.disabled = true;
+      if (!copia || importando) return;
+      var copiaElegida = copia;
+      ocupar(true);
       try {
         // Solo sobre una base sin fincas: nunca se mezcla con trabajo ya hecho aquí.
         if ((await window.db.count('fincas')) > 0) {
           throw new Error('Esta aplicación ya tiene fincas. Para no mezclarlas, usa «Importar Backup» desde el inicio o en Ajustes.');
         }
+        // Antes de escribir nada: una restauración parcial dejaría fincas y
+        // este asistente ya no permitiría repetirla.
+        if (incompatibles(copiaElegida.datos).length) {
+          throw new Error('Esta copia se hizo con una versión más reciente. Actualiza la aplicación y vuelve a intentarlo. No se ha cambiado nada.');
+        }
         estado.textContent = 'Trayendo tus datos. No cierres la aplicación…';
-        var res = await window.Trazabilidad.importarBackupData(window.db, copia.texto, false);
-        var faltan = await faltantes(copia.datos);
+        var res = await window.Trazabilidad.importarBackupData(window.db, copiaElegida.texto, false);
+        var faltan = await faltantes(copiaElegida.datos);
         if (faltan.length) throw new Error('No ha llegado todo (' + faltan.join(', ') + '). Tus datos siguen en la versión anterior: no la borres y escribe a soporte.');
         await window.Fincas.setActiveId(res.fincas[0].id);
-        await window.Confirm.alert('Datos recuperados', 'Se han traído ' + plural(copia.fincas.length, 'finca', 'fincas') + ' y ' +
-          plural(copia.animales, 'animal', 'animales') + '. Guarda el archivo de la copia unos días, por si acaso.');
+        await window.Confirm.alert('Datos recuperados', 'Se han traído ' + plural(copiaElegida.fincas.length, 'finca', 'fincas') + ' y ' +
+          plural(copiaElegida.animales, 'animal', 'animales') + '. Guarda el archivo de la copia unos días, por si acaso.');
         location.reload();
       } catch (e) {
         estado.textContent = e.message;
-        traer.disabled = false;
+        ocupar(false);
       }
     });
   }
@@ -192,7 +219,9 @@
   // --- PWA --------------------------------------------------------------------
 
   async function descargarCopia() {
-    await window.App.exportBackup();
+    // exportBackup avisa de sus errores pero no los lanza: sin comprobar el
+    // resultado se daría por hecha una copia que no existe.
+    if ((await window.App.exportBackup()) !== true) throw new Error('Copia no generada');
     anotar(CLAVE_COPIA);
   }
 
@@ -283,6 +312,8 @@
   window.TrasladoEscritorio = {
     montarOpcion: montarOpcion,
     leerCopia: leerCopia,
+    incompatibles: incompatibles,
+    descargarCopia: descargarCopia,
     faltantes: faltantes,
     mostrarTraslado: mostrarTraslado,
     avisarCopia: avisarCopia,
